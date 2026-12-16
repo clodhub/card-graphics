@@ -1,0 +1,52 @@
+"""Compile and run the Swift checks (macOS), type-check the SwiftUI sources against the iOS SDK, and compile the Kotlin checks.
+
+The view sources read the theme component's Swift types: its sources next to this component when they are there
+(components/theme/implementation/apple/Sources in a checkout), otherwise the copy of them in tests/apple/theme/.
+
+Usage: python3 tests/native.py apple|android
+"""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+
+
+def sibling(name, *candidates):
+    for candidate in candidates:
+        path = root.parent / name / candidate
+        if path.is_dir():
+            return path
+    return root / "tests/apple" / name
+
+
+def ios_flags():
+    sdk = subprocess.run(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
+    return ["-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator"]
+
+
+def apple():
+    sources = root / "implementation/apple/Sources"
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "check"
+        subprocess.run(["swiftc", str(sources / "CardModel.swift"), str(root / "tests/apple/main.swift"), "-o", str(output)], check=True)
+        subprocess.run([str(output)], cwd=root, check=True)
+    theme = sibling("theme", "implementation/apple/Sources", "apple/Sources")
+    everything = sorted(str(p) for p in [*sources.glob("*.swift"), *theme.glob("*.swift")])
+    subprocess.run(["swiftc", "-typecheck", *ios_flags(), *everything], check=True)
+    print("ios type-check passed")
+
+
+def android():
+    sources = sorted((root / "implementation/android/src/main/java").rglob("*.kt"))
+    pure = [str(p) for p in sources if p.name == "CardModel.kt"]
+    tests = sorted(str(p) for p in (root / "tests/android").glob("*.kt"))
+    with tempfile.TemporaryDirectory() as directory:
+        jar = str(Path(directory) / "check.jar")
+        subprocess.run(["kotlinc", *pure, *tests, "-include-runtime", "-d", jar], check=True)
+        subprocess.run(["java", "-jar", jar], cwd=root, check=True)
+    # Compose sources need the Android and Compose libraries: compiled in the application's Gradle build.
+
+
+{"apple": apple, "android": android}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("expected apple or android"))()
